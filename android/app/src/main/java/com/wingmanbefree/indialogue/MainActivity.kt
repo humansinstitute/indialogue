@@ -40,6 +40,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val app
@@ -54,8 +56,42 @@ class MainActivity : ComponentActivity() {
     private val notification =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    private var pendingAudioExport: String? = null
+    private val saveAudio = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
+        val source = pendingAudioExport?.let(::File)
+        pendingAudioExport = null
+        if (uri != null && source != null) {
+            app.scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        source.inputStream().use { input ->
+                            checkNotNull(contentResolver.openOutputStream(uri, "wt")) { "Cannot open selected file." }.use { output -> input.copyTo(output) }
+                        }
+                    }
+                    app.notice.value = "Audio file exported. Original recording retained on this device."
+                } catch (e: Exception) {
+                    app.notice.value = "Could not save audio file: ${e.message}. Original recording retained; export again."
+                } finally {
+                    app.finishAudioExport()
+                }
+            }
+        } else app.finishAudioExport()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingAudioExport", pendingAudioExport)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingAudioExport = savedInstanceState?.getString("pendingAudioExport")
+        pendingAudioExport?.let { path ->
+            runCatching { app.restoreAudioExport(path) }.onFailure {
+                pendingAudioExport = null
+                app.notice.value = "Audio export was interrupted. Original retained; export again."
+            }
+        }
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE,
@@ -82,6 +118,10 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         ::shareFiles,
+                        { id -> app.shareAudio(id) { file ->
+                            pendingAudioExport = file.absolutePath
+                            saveAudio.launch("In-Dialogue-${id}.m4a")
+                        } },
                     )
                 }
             }
@@ -162,6 +202,7 @@ fun DialogueUI(
     app: DialogueApp,
     permission: ((Boolean) -> Unit) -> Unit,
     share: (List<File>) -> Unit,
+    exportAudio: (String) -> Unit,
 ) {
     val recordings by app.recordings.collectAsState()
     val active by app.active.collectAsState()
@@ -325,11 +366,13 @@ fun DialogueUI(
                                 else app.notice.value = "Microphone permission denied. Enable it in Android Settings to record."
                             }
                         }
+                        Action("Recordings") { screen = "Recordings" }
                         ConversationView(app, visible = !unlockPrompt, permission = permission)
                     }
                 }
 
                 "Menu" -> {
+                    Action("Recordings") { screen = "Recordings" }
                     GroupedSection("Preferences") {
                         listOf("NStack", "NStack uploads", "Identity", "Reply voice", "Settings", "Vocabulary", "Notices and status", "Models").forEach { item ->
                             TextButton(onClick = { screen = item }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
@@ -403,7 +446,7 @@ fun DialogueUI(
                 }
                 "Recording" -> {
                     val r = recordings.firstOrNull { it.id == selected }
-                    if (r == null) Text("Recording unavailable.") else RecordingView(app, r, share)
+                    if (r == null) Text("Recording unavailable.") else RecordingView(app, r, share, exportAudio)
                 }
                 "Models" -> {
                     Text(
@@ -450,6 +493,9 @@ fun DialogueUI(
                                     "${j.destination.workspaceLabel} → ${j.destination.channelLabel}"
                                 )
                                 Text(j.state)
+                                if (!j.diagnostics && recordings.any { it.id == j.recordingId }) {
+                                    Action("Open recording") { selected = j.recordingId; screen = "Recording" }
+                                }
                                 j.notice?.let { Text(it) }
                                 j.messageId?.let { Text("Message: $it") }
                                 if (j.diagnostics && j.state in setOf("sent", "cancelled")) {
@@ -520,7 +566,7 @@ fun DialogueUI(
 }
 
 @Composable
-fun RecordingView(app: DialogueApp, r: Recording, share: (List<File>) -> Unit) {
+fun RecordingView(app: DialogueApp, r: Recording, share: (List<File>) -> Unit, exportAudio: (String) -> Unit) {
     val active by app.active.collectAsState()
     val pending by app.capturePending.collectAsState()
     var title by remember(r.id) { mutableStateOf(r.title) }
@@ -529,13 +575,9 @@ fun RecordingView(app: DialogueApp, r: Recording, share: (List<File>) -> Unit) {
     var selectedRange by remember { mutableStateOf<IntRange?>(null) }
     var replacement by remember { mutableStateOf("") }
     var teach by remember { mutableStateOf(false) }
-    Field("Title", title, { title = it })
-    Action("Save title", r.state != "recording") {
-        app.action { app.update(r.id) { it.title = title.ifBlank { "Recording" } } }
-    }
-    Text("${r.state} · ${r.durationMs/1000}s · Transcription ${r.speech}")
-    r.events.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-    r.notice?.let { Text(it) }
+    Text("Saved on this device · ${r.durationMs / 1000}s", style = MaterialTheme.typography.titleMedium)
+    Text("Local audio stays available if an upload fails. Export, listen or transcribe without an NStack connection.")
+    Action("Export audio file", active == null && !pending && app.sharingId == null) { exportAudio(r.id) }
     Action(
         if (app.playingId == r.id) "Stop playback" else "Play full audio",
         active == null && !pending,
@@ -551,6 +593,20 @@ fun RecordingView(app: DialogueApp, r: Recording, share: (List<File>) -> Unit) {
     }
     if (r.speech in setOf("queued", "running"))
         Action("Cancel transcription") { app.cancelSpeech(r.id) }
+    val delivery = app.transfers.jobs.lastOrNull { it.recordingId == r.id && it.state != "cancelled" }
+    delivery?.let { job ->
+        Text("Upload: ${job.state}")
+        if (job.state !in setOf("sent", "uploading", "posting"))
+            Action("Retry same upload") { app.retryUpload(job) }
+        job.notice?.let { Text(it) }
+    }
+    Field("Title", title, { title = it })
+    Action("Save title", r.state != "recording") {
+        app.action { app.update(r.id) { it.title = title.ifBlank { "Recording" } } }
+    }
+    Text("${r.state} · ${r.durationMs/1000}s · Transcription ${r.speech}")
+    r.events.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+    r.notice?.let { Text(it) }
     Text(
         "Reviewed transcript · tap a word to replace that occurrence",
         style = MaterialTheme.typography.titleMedium,

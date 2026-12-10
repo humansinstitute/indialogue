@@ -612,15 +612,34 @@ class DialogueApp : Application() {
         return file
     }
 
-    fun share(id: String, deliver: (List<File>) -> Unit) {
+    fun share(id: String, deliver: (List<File>) -> Unit) = prepareExport(id, true, false, deliver)
+
+    fun shareAudio(id: String, deliver: (File) -> Unit) = prepareExport(id, false, true) { deliver(it.first()) }
+
+    fun restoreAudioExport(path: String) {
+        val file = File(path)
+        check(file.parentFile?.canonicalFile == File(cacheDir, "exports").canonicalFile && file.isFile)
+        val id = file.name.take(36)
+        library.get(id)
+        sharingId = id
+    }
+
+    fun finishAudioExport() {
+        sharingId = null
+        refresh()
+    }
+
+    private fun prepareExport(id: String, includeTranscript: Boolean, holdForSave: Boolean, deliver: (List<File>) -> Unit) {
         if (sharingId != null) return
         sharingId = id
         scope.launch {
+            var delivered = false
             try {
                 val files =
                     withContext(Dispatchers.IO) {
                         val r = library.get(id)
                         val audio = export(id)
+                        if (!includeTranscript) return@withContext listOf(audio)
                         val text = File(audio.parentFile, "${r.id}-${uuid()}.txt")
                         text.writeText(
                             "${r.title}\n\nReviewed transcript\n${r.review}\n\nOriginal transcript\n${r.raw.orEmpty()}"
@@ -628,10 +647,11 @@ class DialogueApp : Application() {
                         listOf(audio, text)
                     }
                 deliver(files)
+                delivered = true
             } catch (e: Exception) {
                 notice.value = "Export failed: ${e.message}"
             } finally {
-                sharingId = null
+                if (!holdForSave || !delivered) sharingId = null
                 refresh()
             }
         }

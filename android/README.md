@@ -1,6 +1,6 @@
 # In Dialogue for Android
 
-Native Kotlin / Jetpack Compose app, package `com.wingmanbefree.indialogue`, Android version 1.2.4 (version code 7). Android 9 (API 28) or newer, arm64 and x86_64. Targets Android 16 (API 36). iOS remains a separate native app.
+Native Kotlin / Jetpack Compose app, package `com.wingmanbefree.indialogue`, Android version 1.2.5 (version code 8). Android 9 (API 28) or newer, arm64 and x86_64. Targets Android 16 (API 36). iOS remains a separate native app.
 
 ## Build
 
@@ -68,3 +68,9 @@ When updating artwork, inspect both a circle and a squircle mask over the centra
 ## Clear a stale microphone selection
 
 On Capture, open the microphone control and tap **Clear saved microphones**. This removes the app's persisted input preference and clears its displayed route, returning to System default. Recordings, identity, delivery settings and Android Bluetooth pairings are preserved. Select the currently connected headset again before recording. **Refresh microphones** reloads Android's current input list; opening the picker also reads it afresh, and connection changes refresh it while open. Android may retain its own Bluetooth device name; this action cannot erase the operating system's Bluetooth cache. Clearing is unavailable during capture. A selected microphone still has to match the actual route; the reset does not bypass that check.
+
+## Recover and export a recording after an upload failure
+
+Tap **Recordings** on Capture or at the top of Menu, then choose the recording. **Export audio file** combines the saved segments into one M4A and opens Android Files so you can choose where to save it. **Share audio and transcript**, **Play full audio**, and **Transcribe offline / Retry** are available independently of upload status or identity unlock. Offline transcription requires the downloaded speech model. Export cancellation keeps the recording; an export/save error retains the original segments and allows another attempt.
+
+A failed upload card in **NStack uploads** has **Open recording**. The recording detail shows its delivery status and **Retry same upload** without changing the snapshot, destination, object IDs or request ID. Recording actions appear before the detailed event history. Existing manifests, recordings and upload ledgers remain in place; update the app without uninstalling or clearing its data.
